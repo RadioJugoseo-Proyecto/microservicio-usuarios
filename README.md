@@ -1,105 +1,67 @@
+# Radio Jugoseo — Usuarios y Roles
 
-# Radio Jugoseo - Microservicio de Usuarios
+Microservicio Spring Boot 4.1.2, Java 17, JPA, MySQL y Spring Security. Gestiona registro de clientes, autenticación, renovación JWT y administración de cuentas. Puerto 8081, base `radiojugoseo_usuarios`.
 
-Microservicio del proyecto Radio Jugoseo, desarrollado con
-Spring Boot y MySQL.
+## Instalación local
 
-## Responsabilidades
+Ejecutar `database/schema.sql` en MySQL Workbench con una cuenta administradora para crear las tablas y los tres roles. El script no crea cuentas de aplicación ni usuarios MySQL. Configurar una cuenta MySQL local `jugoseo_app`@`127.0.0.1` con contraseña propia. Si existe, conservar su contraseña y otorgar permisos al esquema:
 
-Este microservicio administra:
-
-- Registro de usuarios.
-- Roles: Cliente, Locutor y Administrador.
-- Almacenamiento seguro de contraseñas con BCrypt.
-- Validación de datos de registro, incluyendo RUN chileno.
-- Persistencia de usuarios y roles en MySQL.
-
-## Tecnologías
-
-- Java 17
-- Spring Boot 4.1.2
-- Spring Security
-- Spring Data JPA
-- MySQL
-- Maven
-
-## Base de datos
-
-Este microservicio utiliza una base de datos independiente:
-
-`radiojugoseo_usuarios`
-
-El archivo `database/schema.sql` permite crear las tablas
-necesarias e insertar los roles iniciales.
-
-Para configurar la base de datos:
-
-1. Tener MySQL instalado y en ejecución.
-2. Ejecutar `database/schema.sql` desde MySQL Workbench
-   utilizando una cuenta con permisos para crear bases de datos.
-3. Configurar un usuario MySQL llamado `jugoseo_app` con
-   permisos sobre `radiojugoseo_usuarios`.
-4. Configurar la variable de entorno `DB_PASSWORD`
-   con la contraseña de ese usuario MySQL.
-
-El script no crea usuarios de MySQL ni configura sus permisos.
-
-## Ejecutar el proyecto
-
-Desde la raíz del repositorio, configurar `DB_PASSWORD`
-en PowerShell:
-
-```powershell
-$segura = Read-Host "Contraseña de jugoseo_app" -AsSecureString
-$env:DB_PASSWORD = [System.Net.NetworkCredential]::new("", $segura).Password
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON radiojugoseo_usuarios.* TO 'jugoseo_app'@'127.0.0.1';
 ```
 
-Después ejecutar:
+No ejecutar scripts de inicialización destructivos sobre bases con datos. El backend no crea automáticamente las tablas (`ddl-auto=none`).
+
+### Credenciales y ejecución
+
+Configurar `DB_PASSWORD` y `JWT_SECRET`. La segunda es una clave aleatoria en Base64 con al menos 32 bytes decodificados, compartida por Usuarios, Programas y Tienda dentro de una misma instalación. Para generar una nueva clave local en PowerShell (solo si no existe una clave de esa instalación):
 
 ```powershell
+$bytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+$env:JWT_SECRET = [Convert]::ToBase64String($bytes)
+$env:DB_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'Contrasena MySQL' -AsSecureString)).Password
 .\mvnw.cmd spring-boot:run
 ```
 
-El microservicio se ejecuta en:
+Para una instalación existente, cargar las credenciales locales ya configuradas. Los otros servicios deben recibir exactamente la misma clave JWT; no imprimirla, publicarla ni guardarla en Git. Puede utilizarse un almacén local cifrado o un gestor de secretos. El arranque de servicios usa sus propias variables de entorno por proceso.
 
-`http://localhost:8081`
+### Primera cuenta administrativa (solo instalación nueva)
 
-## API disponible
+El SQL inicial no crea administradores. Registrar una cuenta propia de instalación como Cliente mediante el formulario o `POST /api/v1/auth/registro`; así la contraseña queda cifrada con BCrypt. Un administrador autorizado de la base local puede inicializar esa única cuenta con el rol Administrador y un correo interno `@jugoseo.com`. Verificar primero su identidad, que no exista otra cuenta con el correo interno y que la base sea la instalación nueva. No usar este procedimiento para modificar cuentas de una instalación existente. Después, cerrar la sesión inicial e iniciar sesión con el correo interno. Las siguientes cuentas internas se crean desde el panel administrativo.
 
-### Registrar cliente
+Ejemplo de operación manual, con correos de ejemplo que deben sustituirse por la cuenta de instalación propia y su correo interno elegido (verificar que afecte exactamente una fila antes de confirmar):
 
-`POST /api/v1/auth/registro`
+```sql
+USE radiojugoseo_usuarios;
+START TRANSACTION;
+UPDATE usuarios u JOIN roles r ON r.nombre = 'Administrador'
+SET u.rol_id = r.id, u.correo = 'admin.instalacion@jugoseo.com',
+    u.version_cuenta = u.version_cuenta + 1
+WHERE u.correo = 'cuenta.instalacion@gmail.com' AND u.activo = TRUE
+  AND u.rol_id = (SELECT id FROM roles WHERE nombre = 'Cliente');
+SELECT ROW_COUNT() AS filas_actualizadas;
+-- Ejecutar COMMIT solo tras verificar una fila; en otro caso ROLLBACK.
+```
 
-Permite registrar un nuevo usuario con el rol Cliente.
+## API REST
 
-La contraseña se almacena cifrada mediante BCrypt.
+Swagger UI: http://localhost:8081/swagger-ui/index.html. OpenAPI: http://localhost:8081/v3/api-docs.
 
-Respuestas principales:
+- `POST /api/v1/auth/registro`: cliente nuevo; valida RUN, correo, contraseña y región/comuna.
+- `POST /api/v1/auth/login` y `POST /api/v1/auth/renovar`: autenticación y renovación.
+- `GET /api/v1/usuarios/me`: cuenta autenticada.
+- `GET` y `POST /api/v1/usuarios`, `PUT` y `DELETE /api/v1/usuarios/{id}`: administración.
 
-- `201 Created`: usuario registrado.
-- `400 Bad Request`: datos inválidos.
-- `409 Conflict`: correo o RUN duplicado.
+JWT HS256, emisor `radiojugoseo-usuarios`, tokens de acceso y renovación diferenciados, roles y versión de cuenta. El servicio comprueba el estado/versionado de la cuenta; los otros microservicios validan firma, emisor, vigencia y tipo de token, sin consultar inmediatamente la revocación de la cuenta.
 
-## Estado del desarrollo
+## Pruebas
 
-Implementado:
-- Registro de clientes.
-- Validación de campos obligatorios.
-- Validación de RUN chileno.
-- Cifrado de contraseñas.
-- Manejo inicial de errores.
+```powershell
+.\mvnw.cmd clean verify
+```
 
-Pendiente:
-- Inicio de sesión.
-- Autenticación JWT.
-- Autorización por roles.
-- Validaciones adicionales.
-- Pruebas automatizadas.
+JUnit, Mockito, Spring Security Test, H2 en memoria y JaCoCo. La suite no necesita la base de datos de uso normal. Reportes `target/site/jacoco/index.html`, `jacoco.xml` y `target/surefire-reports`.
 
-## Arquitectura
-
-Este repositorio contiene exclusivamente el microservicio
-de usuarios.
-
-Los microservicios de tienda y programas se desarrollan
-en repositorios independientes dentro de RadioJugoseo-Proyecto.
+Última ejecución validada: 48 pruebas aprobadas en 8 clases; instrucciones 92,10 %, ramas 81,13 %, líneas 91,81 %, métodos 86,92 %. Pruebas de JWT, validación de formularios, servicios e integración HTTP.
